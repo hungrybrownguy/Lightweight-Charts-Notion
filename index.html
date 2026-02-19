@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Notion Chart Widget</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, system-ui, Segoe UI, Roboto, Arial, sans-serif; }
+    .bar {
+      display: flex; gap: 8px; align-items: center; padding: 10px 12px;
+      border-bottom: 1px solid #eee; flex-wrap: wrap;
+    }
+    .tag { font-weight: 600; }
+    .btn {
+      padding: 6px 10px; border: 1px solid #ddd; background: #fff; border-radius: 8px;
+      cursor: pointer; font-size: 13px;
+    }
+    .btn.active { border-color: #111; }
+    #wrap { width: 100%; height: 520px; }
+    #chart { width: 100%; height: 100%; }
+    #msg { padding: 10px 12px; color: #b00020; display:none; }
+  </style>
+
+  <!-- Lightweight Charts engine -->
+  <script src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+
+<body>
+  <div class="bar">
+    <span class="tag" id="label">Loading…</span>
+    <span style="opacity:.5">|</span>
+    <button class="btn" data-tf="1m">1m</button>
+    <button class="btn" data-tf="3m">3m</button>
+    <button class="btn" data-tf="15m">15m</button>
+    <button class="btn" data-tf="1D">Daily</button>
+    <button class="btn" data-tf="1M">Monthly</button>
+    <button class="btn" data-tf="1Y">1Y</button>
+  </div>
+
+  <div id="msg"></div>
+
+  <div id="wrap">
+    <div id="chart"></div>
+  </div>
+
+  <script>
+    // -------- URL params --------
+    const params = new URLSearchParams(location.search);
+    const symbol = (params.get('symbol') || 'GME').toUpperCase();
+    const tf = (params.get('tf') || '1D');
+
+    // Data files are served from your repo:
+    // ./data/GME_1D.json, ./data/NVDA_1D.json, ./data/BTCUSD_1m.json, etc.
+    const dataUrl = `./data/${symbol}_${tf}.json`;
+
+    document.getElementById('label').textContent = `${symbol} • ${tf}`;
+
+    // Highlight active button
+    document.querySelectorAll('.btn').forEach(b => {
+      if (b.dataset.tf === tf) b.classList.add('active');
+      b.addEventListener('click', () => {
+        params.set('symbol', symbol);
+        params.set('tf', b.dataset.tf);
+        location.search = params.toString();
+      });
+    });
+
+    // -------- chart setup --------
+    const container = document.getElementById('chart');
+
+    const chart = LightweightCharts.createChart(container, {
+      width: container.clientWidth,
+      height: container.clientHeight,
+      rightPriceScale: { borderVisible: false },
+      timeScale: { borderVisible: false, rightOffset: 2 },
+      layout: { background: { color: '#ffffff' }, textColor: '#222' },
+      grid: { vertLines: { color: '#f0f0f0' }, horzLines: { color: '#f0f0f0' } },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Magnet },
+    });
+
+    const candles = chart.addCandlestickSeries();
+    const volume = chart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: '',
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+
+    const sma20 = chart.addLineSeries({ lineWidth: 2 });
+    const sma50 = chart.addLineSeries({ lineWidth: 2 });
+
+    function showError(text) {
+      const msg = document.getElementById('msg');
+      msg.style.display = 'block';
+      msg.textContent = text;
+    }
+
+    function computeSMA(candleData, period) {
+      const out = [];
+      let sum = 0;
+      for (let i = 0; i < candleData.length; i++) {
+        const c = candleData[i].close;
+        sum += c;
+        if (i >= period) sum -= candleData[i - period].close;
+        if (i >= period - 1) {
+          out.push({ time: candleData[i].time, value: +(sum / period).toFixed(4) });
+        }
+      }
+      return out;
+    }
+
+    async function load() {
+      try {
+        const res = await fetch(dataUrl, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`Missing data file: ${dataUrl}`);
+        const json = await res.json();
+
+        // Expecting:
+        // json.candles = [{ time, open, high, low, close }, ...]
+        // json.volume  = [{ time, value }, ...]  (optional)
+        if (!json.candles || !Array.isArray(json.candles) || json.candles.length === 0) {
+          throw new Error(`Bad format in ${dataUrl}. Need { candles: [...] }`);
+        }
+
+        candles.setData(json.candles);
+
+        // Volume optional. If present, we color by up/down candle.
+        if (Array.isArray(json.volume) && json.volume.length) {
+          const upDown = new Map(json.candles.map(c => [c.time, c.close >= c.open]));
+          const volData = json.volume.map(v => ({
+            time: v.time,
+            value: v.value,
+            color: upDown.get(v.time) ? 'rgba(0, 150, 136, 0.5)' : 'rgba(244, 67, 54, 0.5)'
+          }));
+          volume.setData(volData);
+        } else {
+          volume.setData([]);
+        }
+
+        sma20.setData(computeSMA(json.candles, 20));
+        sma50.setData(computeSMA(json.candles, 50));
+
+        chart.timeScale().fitContent();
+      } catch (e) {
+        showError(e.message);
+      }
+    }
+
+    load();
+
+    // Responsive width
+    window.addEventListener('resize', () => {
+      chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+    });
+  </script>
+</body>
+</html>
